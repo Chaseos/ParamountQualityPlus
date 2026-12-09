@@ -6,7 +6,16 @@ export function createNativeMaster(master, masterURL, representation) {
         throw new Error('Unsupported native master');
     }
     const variants = representation.variants?.length ? representation.variants : [representation];
-    const selected = new Set(variants.map(variant => variant.request?.variantUrl || variant.variantUrl));
+    // A row keeps every rendition of its height, best first. Safari adapts
+    // among whatever the master offers, so offer only the best of each
+    // compatibility family and its equal-rank copies (backup servers).
+    const best = new Map();
+    for (const variant of variants) if (!best.has(variant.compatibilityKey)) best.set(variant.compatibilityKey, variant);
+    const ranksBest = variant => {
+        const top = best.get(variant.compatibilityKey);
+        return Boolean(variant.width) === Boolean(top.width) && (variant.bandwidth || 0) >= (top.bandwidth || 0);
+    };
+    const selected = new Set(variants.filter(ranksBest).map(variant => variant.request?.variantUrl || variant.variantUrl));
     const absolute = uri => {
         const url = new URL(uri, masterURL);
         if (!['https:', 'skd:', 'data:'].includes(url.protocol) || url.username || url.password) {

@@ -6,7 +6,8 @@ import {
   getHlsTier,
   getVideoCodecFamily,
   mergeRuntimeTelemetry,
-  selectRepresentation
+  selectRepresentation,
+  toUrl
 } from './stream-model.js';
 import {
   canFallbackToOriginal,
@@ -49,29 +50,53 @@ function buildPlan(originalUrl, targetUrl, targetRep, strategy, source = 'manife
   };
 }
 
-function rewriteDaiPlaylist(url, targetRep) {
-  const targetUrl = targetRep.request?.variantUrl || targetRep.variantUrl;
-  if (!targetUrl || !classifyMediaRequest(url).isDaiPlaylist) return null;
+// Most ladders give each rendition its own path. Where several share one path
+// (`index.m3u8?br=3000` and `?br=6000`), the query values that differ between
+// them identify the rendition; any other query (tokens, telemetry) does not.
+function getRenditionParams(origin, pathname, representations) {
+  const samePath = getAllRepresentationVariants(representations)
+    .map(rep => toUrl(rep.request?.variantUrl || rep.variantUrl))
+    .filter(variant => variant && variant.origin === origin && variant.pathname === pathname);
+  if (samePath.length < 2) return [];
+  const keys = new Set(samePath.flatMap(variant => [...variant.searchParams.keys()]));
+  return [...keys].filter(key => new Set(samePath.map(variant => variant.searchParams.get(key))).size > 1);
+}
+
+function isSamePlaylist(first, second, representations) {
+  if (!first || !second || first.origin !== second.origin || first.pathname !== second.pathname) return false;
+  return getRenditionParams(first.origin, first.pathname, representations)
+    .every(key => first.searchParams.get(key) === second.searchParams.get(key));
+}
+
+// A playlist request for the target's own playlist keeps the player's URL,
+// including any query the player refreshed since the master was read.
+function rewritePlaylist(url, targetUrl, representations) {
+  if (isSamePlaylist(toUrl(url), toUrl(targetUrl, url), representations)) return url;
   return mergeRuntimeTelemetry(targetUrl, url);
 }
 
-function rewriteTieredHls(url, targetRep) {
-  const targetTier = targetRep.request?.hlsTier || targetRep.hlsTier;
-  if (!targetTier) return null;
+function rewriteDaiPlaylist(url, targetRep, representations) {
+  const targetUrl = targetRep.request?.variantUrl || targetRep.variantUrl;
+  if (!targetUrl || !classifyMediaRequest(url).isDaiPlaylist) return null;
+  return rewritePlaylist(url, targetUrl, representations);
+}
 
-  const complex = url.match(/manifest_video_(\d+)_(\d+)_([a-zA-Z0-9]+)\.(mp4|ts|m4s)/);
+function rewriteTieredHls(url, targetRep, representations) {
+  const targetTier = targetRep.request?.hlsTier || targetRep.hlsTier;
+  const complex = targetTier && url.match(/manifest_video_(\d+)_(\d+)_([a-zA-Z0-9]+)\.(mp4|ts|m4s)/);
   if (complex) {
     return url.replace(complex[0], `manifest_video_${targetTier}_${complex[2]}_${complex[3]}.${complex[4]}`);
   }
 
-  const simple = url.match(/manifest_(\d+)_(\d+)\.(ts|mp4|m4s|m3u8)/);
+  const simple = targetTier && url.match(/manifest_(\d+)_(\d+)\.(ts|mp4|m4s|m3u8)/);
   if (simple) {
     return url.replace(simple[0], `manifest_${targetTier}_${simple[2]}.${simple[3]}`);
   }
 
+  // Plain HLS (no tier in its paths) switches rendition by media playlist.
   const targetVariant = targetRep.request?.variantUrl || targetRep.variantUrl;
   if (targetVariant && /\.m3u8(?:$|\?)/i.test(url)) {
-    return mergeRuntimeTelemetry(targetVariant, url);
+    return rewritePlaylist(url, targetVariant, representations);
   }
   return null;
 }
@@ -115,7 +140,7 @@ function matchTemplate(urlPath, template) {
   return urlPath.match(new RegExp(`${pattern}$`));
 }
 
-function representationMatchesRequest(url, representation) {
+function representationMatchesRequest(url, representation, representations = []) {
   const requestUrl = classifyMediaRequest(url).url;
   if (!requestUrl || !representation) return false;
   const urlPath = requestUrl.pathname;
@@ -128,14 +153,7 @@ function representationMatchesRequest(url, representation) {
   if (requestHlsTier && representationHlsTier && requestHlsTier === representationHlsTier) return true;
 
   const variantUrl = representation.request?.variantUrl || representation.variantUrl;
-  if (variantUrl) {
-    try {
-      const variant = new URL(variantUrl, requestUrl);
-      if (variant.origin === requestUrl.origin && variant.pathname === requestUrl.pathname) return true;
-    } catch {
-      // Fall through to template matching.
-    }
-  }
+  if (variantUrl && isSamePlaylist(toUrl(variantUrl, requestUrl), requestUrl, representations)) return true;
 
   return [
     representation.request?.initialization || representation.initialization,
@@ -212,7 +230,7 @@ function getSameCodecVariants(selectedRepresentation, representations, codecFami
 function resolveCompatibleTarget(url, selectedRepresentation, representations) {
   if (!selectedRepresentation) return null;
   const allVariants = getAllRepresentationVariants(representations);
-  const matchingSources = allVariants.filter(rep => representationMatchesRequest(url, rep));
+  const matchingSources = allVariants.filter(rep => representationMatchesRequest(url, rep, representations));
   const matchingCompatibilityKeys = new Set(
     matchingSources.map(rep => rep.compatibilityKey).filter(Boolean)
   );
@@ -231,6 +249,12 @@ function resolveCompatibleTarget(url, selectedRepresentation, representations) {
 
   if (source?.compatibilityKey) {
     const exactCompatibleTarget = selectedVariants.find(rep => rep.compatibilityKey === source.compatibilityKey);
+    // Variants are ranked best first. A request already on a rendition that
+    // ranks equal to the best one (the same stream on a backup server) stays
+    // where the player put it, so server failover keeps working.
+    if (exactCompatibleTarget && selectedVariants.includes(source) &&
+        Boolean(source.width) === Boolean(exactCompatibleTarget.width) &&
+        (source.bandwidth || 0) >= (exactCompatibleTarget.bandwidth || 0)) return source;
     if (exactCompatibleTarget) return exactCompatibleTarget;
   }
 
@@ -360,8 +384,8 @@ export function planRequest(url, options = {}) {
   let targetUrl = null;
   let strategy = family;
 
-  if (family === 'google-dai-hls') targetUrl = rewriteDaiPlaylist(url, targetRep);
-  else if (family === 'tiered-hls' || family === 'hls') targetUrl = rewriteTieredHls(url, targetRep);
+  if (family === 'google-dai-hls') targetUrl = rewriteDaiPlaylist(url, targetRep, representations);
+  else if (family === 'tiered-hls' || family === 'hls') targetUrl = rewriteTieredHls(url, targetRep, representations);
   else if (family === 'dash') targetUrl = rewriteDash(url, targetRep);
 
   const authoritativePlan = targetUrl

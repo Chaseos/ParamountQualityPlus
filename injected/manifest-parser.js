@@ -26,10 +26,17 @@ export function parseHlsManifest(content, requestUrl) {
   try {
     const lines = content.split('\n');
     const qualities = [];
+    const declaredPlaylists = new Set();
     let variantIndex = 0;
 
     for (let i = 0; i < lines.length; i++) {
       const line = lines[i].trim();
+
+      // Audio, subtitles, trick play, thumbnails or any other tag: whatever a
+      // master points to belongs to its stream. Keys and data URIs are not
+      // playlists, so the stream-reset check never consults them.
+      const uri = line.startsWith('#EXT-X-') ? line.match(/[:,]URI="([^"]+)"/)?.[1] : null;
+      if (uri) declaredPlaylists.add(resolveVariantUrl(uri, requestUrl));
 
       if (line.startsWith('#EXT-X-STREAM-INF:')) {
         const attrs = line.substring('#EXT-X-STREAM-INF:'.length);
@@ -118,7 +125,9 @@ export function parseHlsManifest(content, requestUrl) {
     if (qualities.length === 0 && requestUrl) {
       const availableRepresentations = getRepresentations();
       if (availableRepresentations.length > 0) {
-        const match = availableRepresentations.find(r => r.daiId && requestUrl.includes(r.daiId));
+        // Any rendition of a row counts, including a same-height duplicate.
+        const match = availableRepresentations.flatMap(r => r.variants?.length ? r.variants : [r])
+          .find(r => r.daiId && requestUrl.includes(r.daiId));
         const selected = selectRepresentation(availableRepresentations, getConfig());
         // Media playlists can arrive out of order while a live selection is
         // changing. Do not let a late playlist from the old variant overwrite
@@ -140,34 +149,22 @@ export function parseHlsManifest(content, requestUrl) {
       return;
     }
 
-    // Deduplicate by height+hlsTier keeping the highest bandwidth variant for each
-    // unique combination to present a clean list of available qualities.
-    // For archived live streams, the same height may appear with different hlsTier values.
-    const byKey = new Map();
-    for (const q of keepDecodable(qualities, getCodecSupport())) {
-      if (q.height) {
-        // Use height+hlsTier as key to properly dedupe
-        const key = `${q.height}_${q.hlsTier || 'none'}_${q.compatibilityKey}`;
-        const existing = byKey.get(key);
-        if (!existing || (q.bandwidth > existing.bandwidth)) {
-          byKey.set(key, q);
-        }
-      }
-    }
-
-    // Keep one display row per height while retaining codec/audio alternatives
-    // for request-time selection. A player request must stay within the same
-    // compatibility family instead of blindly taking the highest bitrate.
+    // Keep one display row per height while retaining every rendition of that
+    // height as a variant. A player request must stay within its compatibility
+    // family, and a lower-bitrate rendition the player may switch to (CBS live
+    // lists two 1080p AVC streams) must remain known. A declared resolution
+    // outranks a height guessed from bitrate, then the higher bitrate wins.
     const byHeight = new Map();
-    for (const q of byKey.values()) {
-      if (q.isAd) continue;
+    for (const q of keepDecodable(qualities, getCodecSupport())) {
+      if (!q.height || q.isAd) continue;
       const variants = byHeight.get(q.height) || [];
       variants.push(q);
       byHeight.set(q.height, variants);
     }
     let unique = normalizeRepresentations(Array.from(byHeight.values()).map(variants => {
-      const preferred = variants.slice().sort((a, b) => (b.bandwidth || 0) - (a.bandwidth || 0))[0];
-      return { ...preferred, variants };
+      variants.sort((a, b) => Number(Boolean(b.width)) - Number(Boolean(a.width)) ||
+        (b.bandwidth || 0) - (a.bandwidth || 0));
+      return { ...variants[0], variants };
     }), {
       manifestUrl: requestUrl,
       streamKey: deriveStreamKey(requestUrl, 'hls')
@@ -176,10 +173,12 @@ export function parseHlsManifest(content, requestUrl) {
     unique.sort((a, b) => (b.height || 0) - (a.height || 0));
 
     if (unique.length > 0) {
+      for (const q of qualities) if (q.variantUrl) declaredPlaylists.add(q.variantUrl);
       setRepresentations(unique, {
         streamKey: unique[0].streamKey,
         family: unique[0].family,
-        manifestUrl: requestUrl
+        manifestUrl: requestUrl,
+        declaredPlaylists: [...declaredPlaylists]
       });
       recordPlaybackCheckpoint('ladder_ready', {
         family: unique[0].family,

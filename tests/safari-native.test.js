@@ -104,6 +104,26 @@ test('Safari reuses the shared manifest ladder and keeps audio, captions, DRM an
     expect(result).toContain('SUBTITLES="subs"');
 });
 
+test('Safari offers only the best rendition of a height, plus equal backups, when a height has several', () => {
+    const duplicates = `#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=9858170,RESOLUTION=1920x1080,CODECS="avc1.64002a,mp4a.40.2"
+https://media.example.test/program/1080-high.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=5743360,RESOLUTION=1920x1080,CODECS="avc1.640028,mp4a.40.2"
+https://media.example.test/program/1080-low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=9858170,RESOLUTION=1920x1080,CODECS="avc1.64002a,mp4a.40.2"
+https://backup.example.test/program/1080-high.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3659760,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2"
+https://media.example.test/program/720.m3u8
+`;
+    const reps = parse(duplicates, original);
+    const result = decode(createNativeMaster(duplicates, original, selectRepresentation(reps, { forceMax: true })));
+    expect(result.match(/#EXT-X-STREAM-INF/g)).toHaveLength(2);
+    expect(result).toContain('https://media.example.test/program/1080-high.m3u8');
+    expect(result).toContain('https://backup.example.test/program/1080-high.m3u8');
+    expect(result).not.toContain('1080-low.m3u8');
+    expect(result).not.toContain('720.m3u8');
+});
+
 test('unrecognized or unsafe masters fail before changing playback', () => {
     const selected = parse(master, original)[0];
     for (const invalid of ['#EXTM3U\n#EXTINF:6\nsegment.ts', master + '#EXT-X-DEFINE:NAME="x",VALUE="y"',

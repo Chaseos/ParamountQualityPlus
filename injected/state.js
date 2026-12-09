@@ -44,11 +44,8 @@ export function getCodecSupport() {
 export function setCodecSupport(support = {}) {
   codecSupport = { hevc: typeof support.hevc === 'boolean' ? support.hevc : null };
 }
-let streamSession = {
-  key: null,
-  family: null,
-  manifestUrl: null
-};
+const EMPTY_SESSION = Object.freeze({ key: null, family: null, manifestUrl: null, declaredPlaylists: Object.freeze([]) });
+let streamSession = EMPTY_SESSION;
 
 export function getConfig() {
   return config;
@@ -65,19 +62,22 @@ export function getRepresentations() {
 export function setRepresentations(reps, context = {}) {
   availableRepresentations = reps;
   if (reps.length === 0) {
-    streamSession = { key: null, family: null, manifestUrl: null };
+    streamSession = EMPTY_SESSION;
     return;
   }
   streamSession = {
     key: context.streamKey ?? reps[0]?.streamKey ?? streamSession.key,
     family: context.family ?? reps[0]?.family ?? streamSession.family,
-    manifestUrl: context.manifestUrl ?? streamSession.manifestUrl
+    manifestUrl: context.manifestUrl ?? streamSession.manifestUrl,
+    // Every playlist the HLS master names (renditions, audio, subtitles,
+    // trick play) belongs to this stream, whether or not it is in the ladder.
+    declaredPlaylists: Object.freeze(Array.isArray(context.declaredPlaylists) ? [...context.declaredPlaylists] : [])
   };
 }
 
 export function clearRepresentations() {
   availableRepresentations = [];
-  streamSession = { key: null, family: null, manifestUrl: null };
+  streamSession = EMPTY_SESSION;
 }
 
 export function getStreamSession() {

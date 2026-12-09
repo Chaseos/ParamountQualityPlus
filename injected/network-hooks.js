@@ -13,7 +13,7 @@ import {
 } from './rewriter.js';
 import { maybePrefetchSegments } from './prefetch.js';
 import { createRecoveryController } from './recovery-controller.js';
-import { classifyMediaRequest, deriveStreamKey, getParamountPackaging } from './stream-model.js';
+import { classifyMediaRequest, deriveStreamKey, getParamountPackaging, toUrl } from './stream-model.js';
 import { diagnosticNow, recordDiagnosticEvent, recordPlaybackCheckpoint, recordRequestAttempt } from './diagnostics.js';
 
 // Monkey-patch fetch/XMLHttpRequest to inspect and optionally rewrite network
@@ -120,14 +120,19 @@ export function initNetworkHooks({ analyzeUrl, parseManifest }) {
       activeStreamKey = streamKey;
       return;
     }
-    const requestedUrl = new URL(url, window.location.origin);
-    const isKnownVariant = getRepresentations().some(rep => {
-      const variantUrl = rep.request?.variantUrl || rep.variantUrl;
-      if (!variantUrl) return false;
-      const knownUrl = new URL(variantUrl, requestedUrl);
-      return knownUrl.origin === requestedUrl.origin && knownUrl.pathname === requestedUrl.pathname;
+    // Runs inside the fetch and XHR hooks: an address that does not parse must
+    // never throw into the player's request.
+    const requestedUrl = toUrl(url);
+    const knownUrls = [
+      ...getStreamSession().declaredPlaylists,
+      ...getRepresentations().flatMap(rep => rep.variants?.length ? rep.variants : [rep])
+        .map(rep => rep.request?.variantUrl || rep.variantUrl)
+    ];
+    const isKnownPlaylist = Boolean(requestedUrl) && knownUrls.some(knownUrl => {
+      const known = knownUrl ? toUrl(knownUrl, requestedUrl) : null;
+      return Boolean(known) && known.origin === requestedUrl.origin && known.pathname === requestedUrl.pathname;
     });
-    if (isKnownVariant) {
+    if (isKnownPlaylist) {
       activeStreamKey = getStreamSession().key;
       return;
     }
