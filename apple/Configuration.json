@@ -5,8 +5,8 @@
   "teamID": "QG4CBM3K89",
   "urlScheme": "paramountqualityplus",
   "sku": "PQP-MAC-001",
-  "version": "1.40",
-  "build": "3",
+  "version": "1.41",
+  "build": "4",
   "minimumMacOS": "13.0",
   "architectures": [
     "arm64",
