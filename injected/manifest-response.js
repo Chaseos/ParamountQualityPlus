@@ -2,11 +2,11 @@
 // retain their native body, headers and identity.
 const bodyHeaders = new Set(['content-length', 'content-encoding', 'etag', 'content-md5', 'digest']);
 
-export function replaceManifestResponse(response, text) {
+export function replaceResponseBody(response, body) {
   const headers = new Headers(response.headers);
   for (const name of bodyHeaders) headers.delete(name);
-  const wrap = body => {
-    const replacement = new Response(body, { status: response.status, statusText: response.statusText, headers });
+  const wrap = content => {
+    const replacement = new Response(content, { status: response.status, statusText: response.statusText, headers });
     for (const key of ['url', 'redirected', 'type']) Object.defineProperty(replacement, key, { value: response[key] });
     const clone = replacement.clone.bind(replacement);
     Object.defineProperty(replacement, 'clone', { value: () => {
@@ -15,7 +15,7 @@ export function replaceManifestResponse(response, text) {
     } });
     return replacement;
   };
-  return wrap(text);
+  return wrap(body);
 }
 
 // Accessors ensure even a handler registered before open() sees the selected

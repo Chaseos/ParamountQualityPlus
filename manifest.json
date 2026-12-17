@@ -57,6 +57,7 @@
         "injected/position-handoff.js",
         "injected/manifest-body.js",
         "injected/manifest-response.js",
+        "injected/init-handoff.js",
         "injected/network-hooks.js",
         "injected/rewriter.js",
         "injected/inferred-vod.js",

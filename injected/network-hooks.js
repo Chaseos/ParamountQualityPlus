@@ -1,16 +1,18 @@
 import { createQualityWatch } from './quality-watch.js';
 import { createPackageDiscovery, needsPackageDiscovery } from './package-discovery.js';
 import { createIndexedSession } from './indexed-session.js';
-import { installManifestXhrView, replaceManifestResponse } from './manifest-response.js';
+import { installManifestXhrView, replaceResponseBody } from './manifest-response.js';
 import { clearRepresentations, getConfig, getRepresentations, getStreamSession } from './state.js';
 import { isManifestUrl, isSegmentUrl } from './url-utils.js';
 import {
   canFallbackToOriginal,
+  getTemplateRendition,
   planRequest,
   recordAuthoritativeRewriteResult,
   recordInferredFallbackResult,
   resetInferredFallbackState
 } from './rewriter.js';
+import { createInitHandoff } from './init-handoff.js';
 import { maybePrefetchSegments } from './prefetch.js';
 import { createRecoveryController } from './recovery-controller.js';
 import { classifyMediaRequest, deriveStreamKey, getParamountPackaging, toUrl } from './stream-model.js';
@@ -282,7 +284,7 @@ export function initNetworkHooks({ analyzeUrl, parseManifest }) {
       const selection = indexed.prepare(text, manifestUrl);
       if (!selection.supported) indexed.commit(selection);
       if (selection.supported) {
-        const result = selection.text === text ? response : replaceManifestResponse(response, selection.text);
+        const result = selection.text === text ? response : replaceResponseBody(response, selection.text);
         indexed.commit(selection);
         return result;
       }
@@ -449,7 +451,25 @@ export function initNetworkHooks({ analyzeUrl, parseManifest }) {
     return error?.name === 'AbortError' || requestSignal?.aborted;
   }
 
+  // Identifies template DASH video segments on every transport, rewritten or
+  // not, and splices a rendition's initialization in at append time when the
+  // player's buffer was initialized for another one.
+  const initHandoff = createInitHandoff({
+    fetch: (...args) => ORIGINAL_FETCH.apply(window, args),
+    resolve: url => {
+      const request = classifyMediaRequest(url);
+      return request.kind === 'segment' && !request.excluded ? getTemplateRendition(url) : null;
+    },
+    record: recordDiagnosticEvent
+  });
+  initHandoff.install(window.SourceBuffer?.prototype);
   window.fetch = async function (...args) {
+    const response = await hookedFetch.call(this, args);
+    return initHandoff.observeFetch(args, getRequestMethod(args), getResourceUrl(args[0]), response);
+  };
+
+  // `args` is shared with the wrapper so it sees the URL actually requested.
+  async function hookedFetch(args) {
     let [resource] = args;
     const originalResource = resource;
     const url = getResourceUrl(resource);
@@ -633,7 +653,7 @@ export function initNetworkHooks({ analyzeUrl, parseManifest }) {
     const response = await fetchOriginal.call(this, args, url, isRetryable, discoveryToken, qualityToken);
     if (response.ok) analyzeUrl(url, { observationSequence: requestObservationSequence });
     return inspectManifestResponse(response, url);
-  };
+  }
 
   // open() chooses the URL before request headers are available. A byte range
   // belongs to the source file; undo only a discovery rewrite if one is supplied.
@@ -720,6 +740,7 @@ export function initNetworkHooks({ analyzeUrl, parseManifest }) {
       }
       this._pqi_url = finalUrl;
       this._pqi_manifestParsed = false;
+      initHandoff.observeXhr(this, method, finalUrl);
       this.addEventListener('readystatechange', inspectXhrManifest);
       if (!this._pqi_indexedErrorListeners) {
         this._pqi_indexedErrorListeners = true;

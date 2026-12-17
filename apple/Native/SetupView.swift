@@ -13,11 +13,28 @@ final class SetupModel: ObservableObject {
             Task { @MainActor in self?.enabled = error == nil ? state?.isEnabled : nil }
         }
     }
+    // Shown right under the settings button, so a failed request is visible
+    // where the viewer clicked instead of below the setup steps.
+    @Published var settingsMessage: String?
     func openSettings() {
+        settingsMessage = nil
         SFSafariApplication.showPreferencesForExtension(withIdentifier: config.extensionBundleID) { [weak self] error in
-            guard error != nil else { return }
-            Task { @MainActor [weak self] in self?.message = NSLocalizedString("Open Safari > Settings > Extensions and select Paramount Quality+.", comment: "") }
+            guard let error else { return }
+            Task { @MainActor [weak self] in self?.settingsFailed(error) }
         }
+    }
+    // Safari can answer "no extension found" until it has registered an
+    // extension installed while it was running. Show directions under the
+    // button and make sure Safari is running, without covering them.
+    private func settingsFailed(_ error: Error) {
+        NSLog("Safari extension settings unavailable: %@", String(describing: error))
+        settingsMessage = NSLocalizedString("Open Safari > Settings > Extensions and select Paramount Quality+.", comment: "")
+        if let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
+            let configuration = NSWorkspace.OpenConfiguration()
+            configuration.activates = false
+            NSWorkspace.shared.openApplication(at: safari, configuration: configuration)
+        }
+        refresh()
     }
     func rate() {
         guard let url = config.reviewURL else {
@@ -45,6 +62,9 @@ struct SetupView: View {
                     } else { Text("Extension status is unavailable. Check Safari Settings.") }
                 }.foregroundStyle(.secondary)
                 Button("Open Safari Extension Settings", action: model.openSettings).buttonStyle(.borderedProminent).controlSize(.large)
+                if let settingsMessage = model.settingsMessage {
+                    Text(settingsMessage).font(.callout).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                }
                 VStack(alignment: .leading, spacing: 12) {
                     Text("1. Enable Paramount Quality+ in Safari Settings > Extensions.")
                     Text("2. Allow the extension on paramountplus.com. This app cannot inspect your website permission settings.")

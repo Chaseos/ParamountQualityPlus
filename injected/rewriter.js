@@ -307,6 +307,45 @@ export function retryRewriteUrl(url, targetRep) {
   return url;
 }
 
+// The SegmentTemplate rendition a DASH request belongs to, and the URL of that
+// rendition's initialization segment. A media request must match the
+// rendition's own materialized path, so a shared `$RepresentationID$` template
+// resolves to the rendition named in the URL rather than to the first one.
+export function getTemplateRendition(url, representations = getRepresentations()) {
+  if (typeof url !== 'string') return null;
+  const [urlPath, query] = url.split('?');
+  for (const rep of getAllRepresentationVariants(representations)) {
+    const template = rep.request?.template || rep.template;
+    const initialization = rep.request?.initialization || rep.initialization;
+    if (!template || !initialization) continue;
+    const initPath = materializeTemplate(initialization, rep, '');
+    let matched = null;
+    let role = null;
+    if (initPath && urlPath.endsWith(initPath)) {
+      matched = initPath;
+      role = 'initialization';
+    } else {
+      const match = matchTemplate(urlPath, template);
+      const mediaPath = match && materializeTemplate(template, rep, match[1] || '');
+      if (!mediaPath || !urlPath.endsWith(mediaPath)) continue;
+      matched = mediaPath;
+      role = 'media';
+    }
+    const prefix = urlPath.slice(0, urlPath.length - matched.length);
+    // A relative template matches whole path segments only: `1/init.mp4` is
+    // not the end of `.../11/init.mp4`.
+    if (prefix && !prefix.endsWith('/') && !matched.startsWith('/')) continue;
+    const initializationPath = prefix + initPath;
+    return {
+      representation: rep,
+      role,
+      initializationPath,
+      initializationUrl: initializationPath + (query ? `?${query}` : '')
+    };
+  }
+  return null;
+}
+
 function rewriteDash(url, targetRep) {
   const templated = retryRewriteUrl(url, targetRep);
   if (templated !== url) return templated;
